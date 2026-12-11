@@ -79,7 +79,6 @@ def main():
               f"{speed_kmh:,.2f} km/h  ({speed_kms:.3f} km/s)")
         time.sleep(DELAY)
 
-    # ---------- Output from SQL ----------
     print("\n===== Latest readings (from SQL) =====")
     print(f"{'Time (UTC)':<20}{'Name':<6}{'Lat':>8}{'Lon':>9}{'Alt km':>9}{'km/h':>12}{'km/s':>8}")
     for row in conn.execute(LATEST_ROWS, (READINGS,)):
