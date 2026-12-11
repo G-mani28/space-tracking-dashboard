@@ -1,13 +1,12 @@
 
-
 import streamlit as st
 import requests
 import pandas as pd
 import plotly.graph_objects as go
 import numpy as np
 
-from io import StringIO
-from skyfield.api import EarthSatellite, load
+from datetime import datetime, timezone
+
 st.set_page_config(
     page_title="Live Space Tracker",
     page_icon="🛰️",
@@ -15,55 +14,46 @@ st.set_page_config(
 )
 
 st.title("🛰️ SPACE SURVEILLANCE DASHBOARD")
-st.caption("ISS Orbital Tracking | CelesTrak | Python")
+st.caption("ISS Orbital Tracking | Alternative ISS API | Python")
 
-@st.cache_data(ttl=7200)
+@st.cache_data(ttl=60, show_spinner=False)
 def download_iss_data():
 
-    url = (
-        "https://celestrak.org/NORAD/elements/gp.php"
-        "?CATNR=25544&FORMAT=CSV"
+    url = "https://api.wheretheiss.at/v1/satellites/25544"
+
+    response = requests.get(
+        url,
+        params={"units": "kilometers"},
+        timeout=15
     )
 
-    response = requests.get(url, timeout=30)
+    response.raise_for_status()
 
-    if response.status_code != 200:
-        raise RuntimeError(
-            f"CelesTrak returned HTTP {response.status_code}. "
-        )
+    data = response.json()
 
-    if not response.text.strip():
-        raise RuntimeError("CelesTrak returned empty data.")
+    required_fields = [
+        "latitude",
+        "longitude",
+        "altitude",
+        "velocity"
+    ]
 
-    data = pd.read_csv(StringIO(response.text))
+    for field in required_fields:
+        if field not in data:
+            raise ValueError(f"Missing API field: {field}")
 
-    if data.empty:
-        raise RuntimeError("No ISS orbital records found.")
+    return data
 
-    return data.iloc[0].to_dict()
 
 def calculate_iss_position(record):
 
-    ts = load.timescale()
+    latitude = float(record["latitude"])
+    longitude = float(record["longitude"])
+    altitude = float(record["altitude"])
 
-    satellite = EarthSatellite.from_omm(
-        ts,
-        record
-    )
+    # API velocity is in km/hour.
+    velocity = float(record["velocity"]) / 3600
 
-    now = ts.now()
-
-    position = satellite.at(now)
-
-    subpoint = position.subpoint()
-
-    latitude = subpoint.latitude.degrees
-    longitude = subpoint.longitude.degrees
-    altitude = subpoint.elevation.km
-
-    velocity = np.linalg.norm(
-        position.velocity.km_per_s
-    )
     radius = 6371.0 + altitude
 
     lat_rad = np.radians(latitude)
@@ -120,107 +110,158 @@ def create_earth():
 
 try:
 
-    with st.spinner("Downloading ISS orbital data..."):
+    with st.spinner("Fetching ISS position..."):
 
         record = download_iss_data()
 
-        iss = calculate_iss_position(record)
+    # Save the last successful reading
+    st.session_state["last_iss_record"] = record
 
-    st.success("ISS orbital data loaded successfully!")
-
-    st.subheader("International Space Station")
-
-    col1, col2, col3, col4 = st.columns(4)
-
-    col1.metric(
-        "Latitude",
-        f"{iss['latitude']:.2f}°"
-    )
-
-    col2.metric(
-        "Longitude",
-        f"{iss['longitude']:.2f}°"
-    )
-
-    col3.metric(
-        "Altitude",
-        f"{iss['altitude']:.2f} km"
-    )
-
-    col4.metric(
-        "Velocity",
-        f"{iss['velocity']:.2f} km/s"
-    )
-    st.subheader("🌍 ISS 3D Earth Tracking")
-
-    fig = create_earth()
-
-    fig.add_trace(go.Scatter3d(
-        x=[iss["x"]],
-        y=[iss["y"]],
-        z=[iss["z"]],
-        mode="markers+text",
-        name="ISS",
-        text=["ISS"],
-        textposition="top center",
-        marker=dict(
-            size=7,
-            color="red"
-        )
-    ))
-
-    fig.update_layout(
-        height=650,
-        paper_bgcolor="#07111f",
-        font=dict(color="white"),
-        scene=dict(
-            bgcolor="#07111f",
-            aspectmode="data",
-            xaxis=dict(visible=False),
-            yaxis=dict(visible=False),
-            zaxis=dict(visible=False)
-        ),
-        margin=dict(l=0, r=0, t=20, b=0)
-    )
-
-    st.plotly_chart(
-        fig,
-        use_container_width=True
-    )
-
-    st.subheader("📡 Orbital Information")
-
-    orbital_info = pd.DataFrame({
-        "Parameter": [
-            "Satellite",
-            "NORAD Catalog ID",
-            "International Designator",
-            "Orbital Data Epoch"
-        ],
-        "Value": [
-            record.get("OBJECT_NAME", "ISS"),
-            record.get("NORAD_CAT_ID", "25544"),
-            record.get("OBJECT_ID", "1998-067A"),
-            record.get("EPOCH", "Unknown")
-        ]
-    })
-
-    st.dataframe(
-        orbital_info,
-        use_container_width=True,
-        hide_index=True
-    )
-
-    st.caption(
-        "Positions are calculated from orbital elements, "
-        "not direct satellite telemetry."
-    )
+    data_is_current = True
 
 except Exception as error:
 
-    st.error(f"Dashboard error: {error}")
+    if "last_iss_record" in st.session_state:
 
-    st.info(
-        "Check your internet connection and try again later. "
-        "Avoid repeatedly requesting data from CelesTrak."
+        record = st.session_state["last_iss_record"]
+
+        data_is_current = False
+
+        st.warning(
+            "Unable to fetch new ISS data. "
+            "Showing the last successful reading."
+        )
+
+    else:
+
+        st.error("Unable to connect to the ISS data service.")
+
+        st.write("Connection details:", str(error))
+
+        st.info(
+            "Please try again later. "
+            "The dashboard cannot show live data until "
+            "the API becomes available."
+        )
+
+        st.stop()
+
+iss = calculate_iss_position(record)
+
+if data_is_current:
+    st.success("ISS position data loaded successfully!")
+else:
+    st.warning("Displayed position is not the latest reading.")
+
+st.subheader("🌍 International Space Station")
+
+col1, col2, col3, col4 = st.columns(4)
+
+col1.metric(
+    "Latitude",
+    f"{iss['latitude']:.2f}°"
+)
+
+col2.metric(
+    "Longitude",
+    f"{iss['longitude']:.2f}°"
+)
+
+col3.metric(
+    "Altitude",
+    f"{iss['altitude']:.2f} km"
+)
+
+col4.metric(
+    "Velocity",
+    f"{iss['velocity']:.3f} km/s"
+)
+
+st.subheader("🛰️ ISS 3D Earth Tracking")
+
+fig = create_earth()
+
+fig.add_trace(go.Scatter3d(
+    x=[iss["x"]],
+    y=[iss["y"]],
+    z=[iss["z"]],
+    mode="markers+text",
+    name="ISS",
+    text=["ISS"],
+    textposition="top center",
+    marker=dict(
+        size=7,
+        color="red"
     )
+))
+
+fig.update_layout(
+    height=650,
+    paper_bgcolor="#07111f",
+    font=dict(color="white"),
+    scene=dict(
+        bgcolor="#07111f",
+        aspectmode="data",
+        xaxis=dict(visible=False),
+        yaxis=dict(visible=False),
+        zaxis=dict(visible=False)
+    ),
+    margin=dict(l=0, r=0, t=20, b=0)
+)
+
+st.plotly_chart(
+    fig,
+    use_container_width=True
+)
+
+st.subheader("📡 ISS Information")
+
+timestamp = record.get("timestamp")
+
+if timestamp is not None:
+    epoch = datetime.fromtimestamp(
+        float(timestamp),
+        tz=timezone.utc
+    ).strftime("%Y-%m-%d %H:%M:%S UTC")
+else:
+    epoch = "Unknown"
+
+orbital_info = pd.DataFrame({
+    "Parameter": [
+        "Satellite",
+        "NORAD Catalog ID",
+        "Data Source",
+        "Position Timestamp",
+        "Visibility"
+    ],
+    "Value": [
+        "International Space Station",
+        "25544",
+        "Where the ISS at? API",
+        epoch,
+        record.get("visibility", "Unknown")
+    ]
+})
+
+st.dataframe(
+    orbital_info,
+    use_container_width=True,
+    hide_index=True
+)
+
+st.caption(
+    "ISS position is obtained from an external API. "
+    "Velocity is converted from km/h to km/s. "
+    "3D coordinates are calculated using latitude, "
+    "longitude and altitude. This is not direct telemetry."
+)
+
+st.markdown(
+    "[ISS API documentation](https://docs.wheretheiss.at/w/developer)"
+)
+
+if st.button("🔄 Refresh ISS Position"):
+
+    download_iss_data.clear()
+
+    st.rerun()
