@@ -114,7 +114,6 @@ try:
 
         record = download_iss_data()
 
-    # Save the last successful reading
     st.session_state["last_iss_record"] = record
 
     data_is_current = True
